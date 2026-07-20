@@ -7,16 +7,17 @@ import {
   Zap,
   Cloud,
   CreditCard,
-  Smartphone,
   Files,
   Terminal,
   CheckCircle2,
   ArrowRight,
-  Layers,
+  ShieldAlert,
   Globe,
   Copy,
   ChevronRight,
   Code2,
+  Download,
+  RotateCcw,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 
@@ -35,11 +36,20 @@ type FileNode = {
   children?: FileNode[];
 };
 
+type Invariant = {
+  id: string;
+  kind: "ALWAYS" | "NEVER";
+  text: string;
+};
+
+type RedTeamInvariant = Invariant & { why_it_matters?: string; severity?: string };
+
 type Option = {
   label: string;
   toast: string;
   tech: TechItem | null;
   files: FileNode | null;
+  invariants: Invariant[];
 };
 
 type Question = {
@@ -57,91 +67,119 @@ const INITIAL_FILE_TREE: FileNode[] = [
 const QUESTIONS: Question[] = [
   {
     id: 1,
-    question: "When a user logs in, are they mostly interacting with their own private stuff, or things created by others?",
+    question: "Does money move through this — do people pay you, or do you pay anyone out?",
     options: [
       {
-        label: "Private Dashboard",
-        toast: "Provisioning Row-Level Security (RLS) on PostgreSQL...",
-        tech: { id: "pg", name: "PostgreSQL + RLS", icon: <Database className="w-4 h-4" />, category: "database" },
-        files: { name: "middleware.ts", type: "file" },
+        label: "Yes, people pay",
+        toast: "Locking payment invariants: exactly-once entitlement...",
+        tech: { id: "stripe", name: "Stripe + Webhook Ledger", icon: <CreditCard className="w-4 h-4" />, category: "infra" },
+        files: { name: "app/api/webhooks/stripe/route.ts", type: "file" },
+        invariants: [
+          { id: "INV-PAY-1", kind: "NEVER", text: "A payment webhook delivered twice grants two entitlement periods." },
+          { id: "INV-PAY-2", kind: "ALWAYS", text: "Every balance change is an append-only ledger row; balance is derived, never overwritten." },
+          { id: "INV-PAY-3", kind: "ALWAYS", text: "A refund or chargeback revokes access within 5 minutes." },
+        ],
       },
       {
-        label: "Community Feed",
-        toast: "Spinning up Redis caching for high-concurrency reads...",
-        tech: { id: "redis", name: "Redis Cache", icon: <Zap className="w-4 h-4" />, category: "infra" },
-        files: { name: "redis.ts", type: "file" },
+        label: "No, it's free",
+        toast: "Skipping billing. Access control still applies.",
+        tech: null,
+        files: null,
+        invariants: [],
       },
     ],
   },
   {
     id: 2,
-    question: "Does the screen need to update instantly if someone else changes something, or is a page refresh fine?",
+    question: "Can people see or edit things that other people created?",
     options: [
       {
-        label: "Instantly",
-        toast: "Configuring WebSockets for live updates...",
-        tech: { id: "ws", name: "WebSockets", icon: <Globe className="w-4 h-4" />, category: "infra" },
-        files: { name: "socket-server.ts", type: "file" },
+        label: "Yes, shared data",
+        toast: "Enforcing tenant isolation by construction (Postgres RLS)...",
+        tech: { id: "rls", name: "PostgreSQL + Row-Level Security", icon: <Database className="w-4 h-4" />, category: "database" },
+        files: { name: "db/policies.sql", type: "file" },
+        invariants: [
+          { id: "INV-TEN-1", kind: "NEVER", text: "A request authenticated as account A returns any row owned by account B." },
+          { id: "INV-TEN-2", kind: "ALWAYS", text: "Requesting another account's record returns 404, not 403 — existence is not leaked." },
+          { id: "INV-TEN-3", kind: "ALWAYS", text: "Every row that belongs to someone hangs off an owner ID, from the first migration." },
+        ],
       },
       {
-        label: "Refresh is fine",
-        toast: "Optimizing React Query fetch/cache strategy...",
-        tech: { id: "rq", name: "React Query", icon: <Zap className="w-4 h-4" />, category: "state" },
-        files: { name: "queries.ts", type: "file" },
+        label: "No, private only",
+        toast: "Still isolating by owner. Private today, shared tomorrow.",
+        tech: { id: "rls", name: "PostgreSQL + Row-Level Security", icon: <Database className="w-4 h-4" />, category: "database" },
+        files: { name: "db/policies.sql", type: "file" },
+        invariants: [{ id: "INV-TEN-1", kind: "NEVER", text: "A request authenticated as account A returns any row owned by account B." }],
       },
     ],
   },
   {
     id: 3,
-    question: "Will users upload photos or videos?",
+    question: "What can a total stranger with no account do — sign up, upload, send you something?",
     options: [
       {
-        label: "Yes, lots of media",
-        toast: "Connecting object storage & presigned upload URLs...",
-        tech: { id: "s3", name: "S3 / R2 Object Storage", icon: <Cloud className="w-4 h-4" />, category: "storage" },
-        files: { name: "api/upload/route.ts", type: "file" },
+        label: "Yes, open to the public",
+        toast: "Capping the blast radius of anonymous traffic...",
+        tech: { id: "rl", name: "Edge Rate Limiting", icon: <Globe className="w-4 h-4" />, category: "infra" },
+        files: { name: "middleware.ts", type: "file" },
+        invariants: [
+          { id: "INV-ABUSE-1", kind: "ALWAYS", text: "Anonymous endpoints are rate-limited per IP, and request bodies have a hard size cap." },
+          { id: "INV-ABUSE-2", kind: "NEVER", text: "An unauthenticated request triggers an operation that costs money." },
+        ],
       },
       {
-        label: "Just text",
-        toast: "Skipping blob storage entirely.",
+        label: "Nothing, invite only",
+        toast: "Closed surface. Keeping the perimeter small.",
         tech: null,
         files: null,
+        invariants: [{ id: "INV-ABUSE-2", kind: "NEVER", text: "An unauthenticated request triggers an operation that costs money." }],
       },
     ],
   },
   {
     id: 4,
-    question: "Does this connect to the outside world (charging money, sending emails)?",
+    question: "Does it call an AI model — and if so, who pays for those calls, you or the user?",
     options: [
       {
-        label: "Yes, fully integrated",
-        toast: "Mounting Stripe webhooks & transactional email...",
-        tech: { id: "stripe", name: "Stripe + Resend", icon: <CreditCard className="w-4 h-4" />, category: "infra" },
-        files: { name: "workers", type: "folder", children: [{ name: "billing.ts", type: "file" }] },
+        label: "Yes, and I pay",
+        toast: "Installing a hard spend cap enforced BEFORE the provider call...",
+        tech: { id: "meter", name: "Per-Account Spend Meter", icon: <Zap className="w-4 h-4" />, category: "infra" },
+        files: { name: "lib/spend-guard.ts", type: "file" },
+        invariants: [
+          { id: "INV-LLM-1", kind: "NEVER", text: "A provider call is made before the caller's remaining budget has been checked." },
+          { id: "INV-LLM-2", kind: "NEVER", text: "The provider API key appears in a client bundle, a log line, or an error response." },
+          { id: "INV-LLM-3", kind: "ALWAYS", text: "Model output is treated as untrusted input before it reaches a database, shell, browser, or tool." },
+        ],
       },
       {
-        label: "No, standalone",
-        toast: "Keeping the stack lean, no external integrations.",
+        label: "No AI features",
+        toast: "No model spend to contain.",
         tech: null,
         files: null,
+        invariants: [],
       },
     ],
   },
   {
     id: 5,
-    question: "Are they using this at a desk or on the go with bad signal?",
+    question: "What would you hate to see screenshotted on X — and roughly where do your users live?",
     options: [
       {
-        label: "At a desk",
-        toast: "Standard fetch-on-load is enough here.",
-        tech: null,
-        files: null,
+        label: "Personal data, EU users",
+        toast: "Adding retention, deletion path, and lawful-basis requirements...",
+        tech: { id: "pii", name: "PII Retention + Deletion Path", icon: <Cloud className="w-4 h-4" />, category: "storage" },
+        files: { name: "docs/data-retention.md", type: "file" },
+        invariants: [
+          { id: "INV-PII-1", kind: "ALWAYS", text: "Every personal field has a stated retention period and a working deletion path." },
+          { id: "INV-PII-2", kind: "NEVER", text: "Personal data or secrets appear in logs, error messages, or URL query strings." },
+        ],
       },
       {
-        label: "Bad signal / offline",
-        toast: "Enabling local-first sync with IndexedDB...",
-        tech: { id: "idb", name: "IndexedDB Local-First Sync", icon: <Smartphone className="w-4 h-4" />, category: "state" },
-        files: { name: "sync-worker.ts", type: "file" },
+        label: "Nothing sensitive",
+        toast: "Minimal data surface. Logging hygiene still enforced.",
+        tech: null,
+        files: null,
+        invariants: [{ id: "INV-PII-2", kind: "NEVER", text: "Personal data or secrets appear in logs, error messages, or URL query strings." }],
       },
     ],
   },
@@ -149,20 +187,47 @@ const QUESTIONS: Question[] = [
 
 // --- Sub-Components ---
 
-const FileTreeUI = ({ nodes, depth = 0 }: { nodes: FileNode[]; depth?: number }) => {
+const FileTreeUI = ({ nodes, depth = 0, parentPath = "" }: { nodes: FileNode[]; depth?: number; parentPath?: string }) => {
   return (
     <div className="flex flex-col space-y-1">
-      {nodes.map((node, i) => (
-        <div key={i} style={{ paddingLeft: `${depth * 12}px` }}>
-          <div className="flex items-center gap-2 text-xs font-mono text-zinc-400 group cursor-default">
-            {node.type === "folder" ? <ChevronRight className="w-3 h-3 text-blue-400" /> : <Code2 className="w-3 h-3 text-zinc-500" />}
-            <span className={node.type === "folder" ? "text-zinc-200" : ""}>{node.name}</span>
+      {nodes.map((node) => {
+        const path = `${parentPath}/${node.name}`;
+        return (
+          <div key={path} style={{ paddingLeft: `${depth * 12}px` }}>
+            <div className="flex items-center gap-2 text-xs font-mono text-zinc-400 group cursor-default">
+              {node.type === "folder" ? <ChevronRight className="w-3 h-3 text-blue-400" /> : <Code2 className="w-3 h-3 text-zinc-500" />}
+              <span className={node.type === "folder" ? "text-zinc-200" : ""}>{node.name}</span>
+            </div>
+            {node.children && <FileTreeUI nodes={node.children} depth={depth + 1} parentPath={path} />}
           </div>
-          {node.children && <FileTreeUI nodes={node.children} depth={depth + 1} />}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
+};
+
+// Splits a slash-containing file name ("app/api/upload/route.ts") into a nested FileNode chain.
+const nestPath = (fullName: string): FileNode => {
+  const parts = fullName.split("/");
+  const fileName = parts.pop()!;
+  let node: FileNode = { name: fileName, type: "file" };
+  for (let i = parts.length - 1; i >= 0; i--) {
+    node = { name: parts[i], type: "folder", children: [node] };
+  }
+  return node;
+};
+
+// Merges a nested chain (from nestPath) into an existing tree, joining folders that already exist by name.
+const mergeIntoTree = (tree: FileNode[], newNode: FileNode): FileNode[] => {
+  const idx = tree.findIndex((n) => n.name === newNode.name && n.type === newNode.type);
+  if (idx === -1) return [...tree, newNode];
+  if (newNode.type === "file") return tree;
+  const existing = tree[idx];
+  const mergedChildren =
+    newNode.children && newNode.children.length ? mergeIntoTree(existing.children || [], newNode.children[0]) : existing.children;
+  const next = [...tree];
+  next[idx] = { ...existing, children: mergedChildren };
+  return next;
 };
 
 const Toast = ({ message }: { message: string }) => (
@@ -170,7 +235,7 @@ const Toast = ({ message }: { message: string }) => (
     initial={{ opacity: 0, y: 20, scale: 0.9 }}
     animate={{ opacity: 1, y: 0, scale: 1 }}
     exit={{ opacity: 0, scale: 0.9 }}
-    className="fixed bottom-8 left-1/4 -translate-x-1/2 z-50 bg-zinc-900 border border-zinc-800 text-white px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3"
+    className="fixed bottom-8 left-1/2 -translate-x-1/2 z-50 bg-zinc-900 border border-zinc-800 text-white px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3"
   >
     <div className="bg-emerald-500/20 p-1 rounded-full">
       <CheckCircle2 className="w-4 h-4 text-emerald-400" />
@@ -179,28 +244,102 @@ const Toast = ({ message }: { message: string }) => (
   </motion.div>
 );
 
+const InvariantRow = ({ inv, redTeam }: { inv: RedTeamInvariant; redTeam?: boolean }) => (
+  <motion.div
+    initial={{ opacity: 0, x: -10 }}
+    animate={{ opacity: 1, x: 0 }}
+    className={`px-3 py-2 rounded-lg border text-xs font-mono flex items-start gap-2 ${
+      redTeam ? "bg-red-950/30 border-red-900 border-l-2 border-l-red-500" : "bg-zinc-900/60 border-zinc-800"
+    }`}
+  >
+    <span className={`shrink-0 font-bold ${inv.kind === "NEVER" ? "text-red-400" : "text-emerald-400"}`}>{inv.kind}</span>
+    <span className="text-zinc-300 flex-1">{inv.text}</span>
+    <span className="shrink-0 text-zinc-600">{inv.id}</span>
+    {redTeam && (
+      <span className="shrink-0 px-1.5 py-0.5 rounded bg-red-500/20 text-red-400 text-[9px] font-bold uppercase tracking-wide">Red Team</span>
+    )}
+  </motion.div>
+);
+
+type Phase = "idle" | "analyzing" | "assembling" | "redteam" | "streaming" | "done" | "error";
+
+const PHASE_LABEL: Record<Phase, string> = {
+  idle: "Idle",
+  analyzing: "Analyzing",
+  assembling: "Assembling",
+  redteam: "Red Team",
+  streaming: "Streaming",
+  done: "Ready",
+  error: "Error",
+};
+
 // --- Main Component ---
 
+const INITIAL_STATE = () => ({
+  step: 0,
+  userInput: "",
+  techStack: [] as TechItem[],
+  fileTree: INITIAL_FILE_TREE,
+  answers: [] as { question: string; choice: string }[],
+  invariants: [] as Invariant[],
+  redTeamInvariants: [] as RedTeamInvariant[],
+  toast: null as string | null,
+  godPrompt: "",
+  phase: "idle" as Phase,
+  genError: null as string | null,
+  agentsMd: "",
+  testsFile: "",
+});
+
 export default function VaulterStudio() {
-  const [step, setStep] = useState(0); // 0: brain dump, 1-5: questions, 6: finished
-  const [userInput, setUserInput] = useState("");
-  const [techStack, setTechStack] = useState<TechItem[]>([]);
-  const [fileTree, setFileTree] = useState<FileNode[]>(INITIAL_FILE_TREE);
-  const [answers, setAnswers] = useState<{ question: string; choice: string }[]>([]);
-  const [toast, setToast] = useState<string | null>(null);
-  const [godPrompt, setGodPrompt] = useState("");
-  const [isTyping, setIsTyping] = useState(false);
-  const [genError, setGenError] = useState<string | null>(null);
+  const init = INITIAL_STATE();
+  const [step, setStep] = useState(init.step);
+  const [userInput, setUserInput] = useState(init.userInput);
+  const [techStack, setTechStack] = useState<TechItem[]>(init.techStack);
+  const [fileTree, setFileTree] = useState<FileNode[]>(init.fileTree);
+  const [answers, setAnswers] = useState(init.answers);
+  const [invariants, setInvariants] = useState<Invariant[]>(init.invariants);
+  const [redTeamInvariants, setRedTeamInvariants] = useState<RedTeamInvariant[]>(init.redTeamInvariants);
+  const [toast, setToast] = useState<string | null>(init.toast);
+  const [godPrompt, setGodPrompt] = useState(init.godPrompt);
+  const [phase, setPhase] = useState<Phase>(init.phase);
+  const [genError, setGenError] = useState<string | null>(init.genError);
+  const [agentsMd, setAgentsMd] = useState(init.agentsMd);
+  const [testsFile, setTestsFile] = useState(init.testsFile);
+
+  const isGenerating = phase !== "idle" && phase !== "done" && phase !== "error";
+
+  const startOver = () => {
+    const s = INITIAL_STATE();
+    setStep(s.step);
+    setUserInput(s.userInput);
+    setTechStack(s.techStack);
+    setFileTree(s.fileTree);
+    setAnswers(s.answers);
+    setInvariants(s.invariants);
+    setRedTeamInvariants(s.redTeamInvariants);
+    setToast(s.toast);
+    setGodPrompt(s.godPrompt);
+    setPhase(s.phase);
+    setGenError(s.genError);
+    setAgentsMd(s.agentsMd);
+    setTestsFile(s.testsFile);
+  };
 
   const handleSelection = (option: Option) => {
     const question = QUESTIONS[step - 1];
     const nextAnswers = [...answers, { question: question.question, choice: option.label }];
     const nextTechStack = option.tech ? [...techStack, option.tech] : techStack;
-    const nextFileTree = option.files ? [...fileTree, option.files] : fileTree;
+    const nextFileTree = option.files ? mergeIntoTree(fileTree, nestPath(option.files.name)) : fileTree;
+    const nextInvariants = [...invariants];
+    for (const inv of option.invariants) {
+      if (!nextInvariants.some((i) => i.id === inv.id)) nextInvariants.push(inv);
+    }
 
     setAnswers(nextAnswers);
     setTechStack(nextTechStack);
     setFileTree(nextFileTree);
+    setInvariants(nextInvariants);
     setToast(option.toast);
     setTimeout(() => setToast(null), 2500);
 
@@ -208,17 +347,21 @@ export default function VaulterStudio() {
       setStep(step + 1);
     } else {
       setStep(6);
-      generateFinalPrompt(nextTechStack, nextAnswers);
+      generateFinalPrompt(nextTechStack, nextAnswers, nextInvariants);
     }
   };
 
   const generateFinalPrompt = async (
     finalTechStack: TechItem[],
-    finalAnswers: { question: string; choice: string }[]
+    finalAnswers: { question: string; choice: string }[],
+    finalInvariants: Invariant[]
   ) => {
-    setIsTyping(true);
+    setPhase("analyzing");
     setGenError(null);
     setGodPrompt("");
+    setRedTeamInvariants([]);
+    setAgentsMd("");
+    setTestsFile("");
 
     try {
       const res = await fetch("/api/generate", {
@@ -228,28 +371,96 @@ export default function VaulterStudio() {
           idea: userInput,
           techStack: finalTechStack.map((t) => ({ name: t.name, category: t.category })),
           answers: finalAnswers,
+          invariants: finalInvariants,
         }),
       });
 
       if (!res.ok || !res.body) {
-        throw new Error(await res.text());
+        let message = `Generation failed (${res.status}).`;
+        try {
+          const body = await res.text();
+          console.error("Generation error body:", body);
+        } catch {
+          /* ignore */
+        }
+        throw new Error(message);
       }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
+      let lineBuffer = "";
+      let inContent = false;
       let acc = "";
+
+      const handleMarker = (line: string) => {
+        const spaceIdx = line.indexOf(" ");
+        const tag = spaceIdx === -1 ? line : line.slice(0, spaceIdx);
+        const payload = spaceIdx === -1 ? "" : line.slice(spaceIdx + 1);
+        if (tag === "@@VAULTER@@PHASE") {
+          const { phase: p } = JSON.parse(payload);
+          setPhase(p.toLowerCase() as Phase);
+        } else if (tag === "@@VAULTER@@REDTEAM") {
+          const inv = JSON.parse(payload) as RedTeamInvariant;
+          setRedTeamInvariants((prev) => [...prev, inv]);
+        } else if (tag === "@@VAULTER@@FILE") {
+          const { name, content } = JSON.parse(payload);
+          if (name === "AGENTS.md") setAgentsMd(content);
+          if (name === "tests/invariants.spec.ts") setTestsFile(content);
+        } else if (tag === "@@VAULTER@@CONTENT_START") {
+          inContent = true;
+        } else if (tag === "@@VAULTER@@ERROR") {
+          const { message } = JSON.parse(payload);
+          throw new Error(message);
+        }
+      };
+
       // eslint-disable-next-line no-constant-condition
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        acc += decoder.decode(value, { stream: true });
-        setGodPrompt(acc);
+        const text = decoder.decode(value, { stream: true });
+
+        if (inContent) {
+          acc += text;
+          setGodPrompt(acc);
+          continue;
+        }
+
+        lineBuffer += text;
+        let nlIdx: number;
+        // eslint-disable-next-line no-cond-assign
+        while (!inContent && (nlIdx = lineBuffer.indexOf("\n")) !== -1) {
+          const line = lineBuffer.slice(0, nlIdx);
+          lineBuffer = lineBuffer.slice(nlIdx + 1);
+          if (line.startsWith("@@VAULTER@@")) {
+            handleMarker(line);
+          }
+        }
+        if (inContent && lineBuffer) {
+          acc += lineBuffer;
+          setGodPrompt(acc);
+          lineBuffer = "";
+        }
       }
+      setPhase("done");
     } catch (err) {
-      setGenError((err as Error).message || "Generation failed.");
-    } finally {
-      setIsTyping(false);
+      setGenError((err as Error).message || "Generation failed. Check your connection and try again.");
+      setPhase("error");
     }
+  };
+
+  const retry = () => {
+    generateFinalPrompt(techStack, answers, invariants);
+  };
+
+  const downloadFile = (filename: string, content: string) => {
+    const blob = new Blob([content], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -324,29 +535,71 @@ export default function VaulterStudio() {
                 animate={{ opacity: 1, scale: 1 }}
                 className="text-center space-y-6"
               >
-                <div className="w-20 h-20 bg-emerald-500/10 rounded-full flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="w-10 h-10 text-emerald-500" />
+                <div className={`w-20 h-20 rounded-full flex items-center justify-center mx-auto ${phase === "error" ? "bg-red-500/10" : "bg-emerald-500/10"}`}>
+                  {phase === "error" ? (
+                    <ShieldAlert className="w-10 h-10 text-red-500" />
+                  ) : (
+                    <CheckCircle2 className="w-10 h-10 text-emerald-500" />
+                  )}
                 </div>
                 <div className="space-y-2">
-                  <h2 className="text-3xl font-bold">{isTyping ? "Reasoning through your architecture..." : "Architecture Locked."}</h2>
+                  <h2 className="text-3xl font-bold">
+                    {phase === "error" ? "Generation failed." : isGenerating ? `${PHASE_LABEL[phase]}...` : "Architecture Locked."}
+                  </h2>
                   <p className="text-zinc-500">
-                    {isTyping
-                      ? "The model is writing your brief live, on the right, grounded in exactly what you answered."
+                    {phase === "error"
+                      ? genError
+                      : isGenerating
+                      ? "Two model passes: one writes the spec, a second one red-teams it. Watch the right panel."
                       : "Your God Prompt has been engineered. Copy it into any AI to start building."}
                   </p>
-                  {genError && <p className="text-red-500 text-sm font-mono">{genError}</p>}
                 </div>
-                <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(godPrompt);
-                    setToast("Copied to clipboard!");
-                    setTimeout(() => setToast(null), 2000);
-                  }}
-                  disabled={isTyping || !godPrompt}
-                  className="px-8 py-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold transition-colors flex items-center justify-center gap-2 mx-auto disabled:opacity-40"
-                >
-                  <Copy className="w-4 h-4" /> Copy God Prompt
-                </button>
+                <div className="flex items-center justify-center gap-3 flex-wrap">
+                  {phase === "error" ? (
+                    <button
+                      onClick={retry}
+                      className="px-8 py-4 bg-red-600 hover:bg-red-500 text-white rounded-xl font-bold transition-colors flex items-center justify-center gap-2"
+                    >
+                      <RotateCcw className="w-4 h-4" /> Retry
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        onClick={() => {
+                          navigator.clipboard.writeText(godPrompt);
+                          setToast("Copied to clipboard!");
+                          setTimeout(() => setToast(null), 2000);
+                        }}
+                        disabled={isGenerating || !godPrompt}
+                        className="px-6 py-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold transition-colors flex items-center justify-center gap-2 disabled:opacity-40"
+                      >
+                        <Copy className="w-4 h-4" /> Copy God Prompt
+                      </button>
+                      <button
+                        onClick={() => downloadFile("AGENTS.md", agentsMd)}
+                        disabled={isGenerating || !agentsMd}
+                        className="px-4 py-4 bg-zinc-900 dark:bg-white text-white dark:text-black rounded-xl font-bold transition-colors flex items-center justify-center gap-2 disabled:opacity-40 text-sm"
+                      >
+                        <Download className="w-4 h-4" /> AGENTS.md
+                      </button>
+                      <button
+                        onClick={() => downloadFile("invariants.spec.ts", testsFile)}
+                        disabled={isGenerating || !testsFile}
+                        className="px-4 py-4 bg-zinc-900 dark:bg-white text-white dark:text-black rounded-xl font-bold transition-colors flex items-center justify-center gap-2 disabled:opacity-40 text-sm"
+                      >
+                        <Download className="w-4 h-4" /> Tests
+                      </button>
+                    </>
+                  )}
+                </div>
+                {!isGenerating && (
+                  <button
+                    onClick={startOver}
+                    className="text-xs text-zinc-500 hover:text-zinc-300 underline underline-offset-4 mx-auto block"
+                  >
+                    Start over
+                  </button>
+                )}
               </motion.div>
             )}
           </AnimatePresence>
@@ -359,9 +612,17 @@ export default function VaulterStudio() {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-4">
             <div className="flex items-center gap-2">
-              <div className={`w-2 h-2 rounded-full ${step > 0 ? "bg-emerald-500 animate-pulse" : "bg-zinc-700"}`} />
-              <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest font-bold">
-                Engine Status: {isTyping ? "Generating" : step > 0 ? "Ready" : "Idle"}
+              <div
+                className={`w-2 h-2 rounded-full ${
+                  phase === "redteam" ? "bg-amber-500 animate-pulse" : isGenerating ? "bg-emerald-500 animate-pulse" : step > 0 ? "bg-emerald-500" : "bg-zinc-700"
+                }`}
+              />
+              <span
+                className={`text-[10px] font-mono uppercase tracking-widest font-bold ${
+                  phase === "redteam" ? "text-amber-400" : "text-zinc-500"
+                }`}
+              >
+                Engine Status: {step === 0 ? "Idle" : PHASE_LABEL[phase]}
               </span>
             </div>
           </div>
@@ -372,31 +633,44 @@ export default function VaulterStudio() {
           </div>
         </div>
 
-        {/* Tech Stack Grid */}
-        <div className="grid grid-cols-2 gap-3">
+        {/* Invariants — the hero */}
+        <div className="flex flex-col gap-2 max-h-[38%] overflow-y-auto scrollbar-hide">
+          <div className="flex items-center gap-2 mb-1">
+            <ShieldAlert className="w-3.5 h-3.5 text-zinc-500" />
+            <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">Invariants Locked</span>
+            <span className="text-[10px] text-zinc-600 font-mono">{invariants.length + redTeamInvariants.length}</span>
+          </div>
+          <AnimatePresence>
+            {invariants.map((inv) => (
+              <InvariantRow key={inv.id} inv={inv} />
+            ))}
+            {redTeamInvariants.map((inv, i) => (
+              <InvariantRow key={`rt-${inv.id}-${i}`} inv={inv} redTeam />
+            ))}
+          </AnimatePresence>
+          {invariants.length === 0 && (
+            <div className="py-6 border-2 border-dashed border-zinc-900 rounded-2xl flex flex-col items-center justify-center text-zinc-700">
+              <ShieldAlert className="w-6 h-6 mb-2" />
+              <p className="text-xs font-mono uppercase tracking-widest">Awaiting Interrogation</p>
+            </div>
+          )}
+        </div>
+
+        {/* Tech Stack — compact strip, supporting evidence now */}
+        <div className="flex items-center gap-2 flex-wrap min-h-[28px]">
           <AnimatePresence>
             {techStack.map((tech) => (
               <motion.div
                 key={tech.id}
                 initial={{ scale: 0.8, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
-                whileHover={{ scale: 1.02 }}
-                className="p-3 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center gap-3"
+                className="px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-800 flex items-center gap-1.5"
               >
-                <div className="p-2 bg-zinc-800 rounded-md text-blue-400">{tech.icon}</div>
-                <div className="flex flex-col">
-                  <span className="text-[10px] text-zinc-500 font-mono uppercase">{tech.category}</span>
-                  <span className="text-sm font-bold text-zinc-200">{tech.name}</span>
-                </div>
+                <span className="text-blue-400">{tech.icon}</span>
+                <span className="text-[11px] font-semibold text-zinc-300">{tech.name}</span>
               </motion.div>
             ))}
           </AnimatePresence>
-          {techStack.length === 0 && (
-            <div className="col-span-2 py-8 border-2 border-dashed border-zinc-900 rounded-2xl flex flex-col items-center justify-center text-zinc-700">
-              <Layers className="w-8 h-8 mb-2" />
-              <p className="text-xs font-mono uppercase tracking-widest">Waiting for blueprint...</p>
-            </div>
-          )}
         </div>
 
         {/* Bottom Section: File Tree & Terminal */}
@@ -408,6 +682,22 @@ export default function VaulterStudio() {
               <span className="text-xs font-bold text-zinc-400 uppercase tracking-tight">Explorer</span>
             </div>
             <FileTreeUI nodes={fileTree} />
+            {(agentsMd || testsFile) && (
+              <div className="mt-3 pt-3 border-t border-zinc-800 flex flex-col space-y-1">
+                {agentsMd && (
+                  <div className="flex items-center gap-2 text-xs font-mono text-emerald-400">
+                    <Code2 className="w-3 h-3" />
+                    <span>AGENTS.md</span>
+                  </div>
+                )}
+                {testsFile && (
+                  <div className="flex items-center gap-2 text-xs font-mono text-emerald-400">
+                    <Code2 className="w-3 h-3" />
+                    <span>tests/invariants.spec.ts</span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Terminal / Markdown */}
@@ -424,8 +714,8 @@ export default function VaulterStudio() {
                 </div>
               ) : (
                 <div className="prose prose-invert prose-sm max-w-none">
-                  <ReactMarkdown>{godPrompt || (isTyping ? "Calling the model..." : "Waiting for your answers...")}</ReactMarkdown>
-                  {isTyping && <span className="inline-block w-2 h-4 bg-blue-500 animate-pulse ml-1" />}
+                  <ReactMarkdown>{godPrompt || `${PHASE_LABEL[phase]}...`}</ReactMarkdown>
+                  {isGenerating && phase === "streaming" && <span className="inline-block w-2 h-4 bg-blue-500 animate-pulse ml-1" />}
                 </div>
               )}
             </div>

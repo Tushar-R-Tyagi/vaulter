@@ -1,24 +1,136 @@
 import OpenAI from "openai";
+import { zodResponseFormat } from "openai/helpers/zod";
+import { z } from "zod";
 
 export const runtime = "nodejs";
 
 type Answer = { question: string; choice: string };
 type TechItem = { name: string; category: string };
+type Invariant = { id: string; kind: "ALWAYS" | "NEVER"; text: string };
 
 const MODEL = process.env.OPENAI_MODEL || "gpt-5";
 
-const SYSTEM_PROMPT = `You are a senior software architect writing a build brief ("God Prompt") for an AI coding assistant.
+const InvariantSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["ALWAYS", "NEVER"]),
+  text: z.string(),
+  why_it_matters: z.string(),
+});
+
+const SpecSchema = z.object({
+  project_summary: z.string(),
+  invariants: z.array(InvariantSchema),
+  expensive_decisions: z.array(
+    z.object({ decision: z.string(), recommendation: z.string(), why_hard_to_reverse: z.string() })
+  ),
+  omissions: z.array(z.object({ not_handled: z.string(), who_decides: z.string() })),
+  acceptance_tests: z.array(
+    z.object({
+      name: z.string(),
+      given: z.string(),
+      when: z.string(),
+      then: z.string(),
+      must_fail: z.boolean(),
+    })
+  ),
+  build_order: z.array(z.string()),
+});
+type Spec = z.infer<typeof SpecSchema>;
+
+const RedTeamSchema = z.object({
+  invariants: z.array(
+    InvariantSchema.extend({ severity: z.enum(["low", "medium", "high", "critical"]) })
+  ),
+});
+type RedTeamInvariant = z.infer<typeof RedTeamSchema>["invariants"][number];
+
+const SPEC_SYSTEM_PROMPT = `You are a senior software architect writing a build brief ("God Prompt") for an AI coding assistant, for a non-technical founder.
 
 Hard rules:
-- Only recommend technologies that appear in the given tech stack list. Do not invent or add anything not present there (no default frameworks, no "also consider X").
-- If the tech stack list is empty or thin, keep the doc thin too — say so plainly rather than padding it with generic boilerplate.
-- Every section (schema, folder structure, implementation steps) must be a direct, traceable consequence of the specific answers given, not generic Next.js scaffolding. If an answer implies no schema change or no new folder, don't invent one.
-- Never list two mutually-exclusive technologies for the same concern (e.g. don't say both a WebSocket store and a polling/query library for the same "real-time vs refresh" decision) — the answers already resolved that fork, pick the one that was actually chosen.
-- Ownership is not write-authority. For every table, separate columns a user submits (raw input) from columns that represent a grade, outcome, computed status, or derived state. Any field that judges or scores the user's own submission (pass/fail, score, completion percent, verification status) must be server-write-only — never included in the user's own RLS UPDATE/INSERT policy — mirroring how payment/billing state must come from trusted server logic, not client input. State explicitly, per table, which columns are user-writable and which are server-only.
-- Every table that data can be double-submitted into, or that has a natural real-world uniqueness constraint (one billing account per user, one progress row per user+item, one processed record per external event id), must have that UNIQUE constraint in the schema, with a one-line note on the race condition it prevents. If idempotency is claimed anywhere in the implementation steps, the schema must contain the concrete mechanism (e.g. a processed-events table with a unique external id) — never assert idempotency without showing what enforces it.
-- Every table the intake answers imply is platform-authored content (not user-owned data) needs an explicit write-path noted (who/what inserts it), not just a read policy — don't leave content tables with RLS read rules and no answer for how rows get created.
-- Always end the document with a final "## CONTRACT" section: a short bullet list of assumptions made, a short list of explicit omissions (what this brief deliberately does not cover), a minimal test list (the handful of cases that would prove this was built correctly), and one sentence stating the observable definition of done.
-- Output valid Markdown only. No preamble, no "Here is your document."`;
+- Only recommend technologies that appear in the given tech stack list. Do not invent or add anything not present there.
+- You are given a list of invariants the founder's answers already established (ids like INV-PAY-1). You MUST return every one of them in your "invariants" output, each with a "why_it_matters" explanation grounded in the app idea. You may ADD invariants the answers imply but did not explicitly cover. You may NEVER drop or reword an id you were given.
+- Every recommendation must be a direct, traceable consequence of the specific answers given — no generic boilerplate padding.
+- Include at least one acceptance test with must_fail: true — an adversarial test that proves a violation is actually caught, not just that the happy path works.
+- Never list two mutually-exclusive technologies for the same concern.
+- expensive_decisions should cover the decisions that are hard to reverse once shipped (money movement, data ownership, tenant isolation, what strangers can do), not swappable tech choices.`;
+
+const RED_TEAM_SYSTEM_PROMPT = `You are a hostile security reviewer. Below is an architecture spec written for a non-technical founder who is about to hand it to an AI coding agent. Assume the author was rushed and optimistic. Identify the 1-3 invariants this spec is MISSING — failure modes it does not defend against. Focus on concurrency, authorization, resource exhaustion, and anything that costs money. Give each a severity. Do not repeat an invariant id that already exists in the spec you were given.`;
+
+function enc(obj: unknown) {
+  return JSON.stringify(obj);
+}
+
+function buildAgentsMd(idea: string, invariants: (Invariant & { severity?: string })[]) {
+  const lines = [
+    "# AGENTS.md",
+    "",
+    `Generated by Vaulter for: "${idea}"`,
+    "",
+    "These are hard constraints. Do not violate them, and do not remove this file's rules without the human's explicit approval.",
+    "",
+  ];
+  for (const inv of invariants) {
+    lines.push(`- **${inv.kind}** (${inv.id}${inv.severity ? `, severity: ${inv.severity}` : ""}): ${inv.text}`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+function buildTestsFile(tests: Spec["acceptance_tests"]) {
+  const lines = [
+    "// Generated by Vaulter. Do not edit these tests — if one is wrong, raise it.",
+    "",
+  ];
+  for (const t of tests) {
+    const safeName = t.name.replace(/`/g, "'");
+    lines.push(`test(\`${safeName}\`, () => {`);
+    lines.push(`  // given: ${t.given}`);
+    lines.push(`  // when: ${t.when}`);
+    lines.push(`  // then: ${t.then}`);
+    if (t.must_fail) lines.push(`  // must_fail: this test proves a violation is actually caught`);
+    lines.push(`});`);
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+function buildMarkdown(idea: string, spec: Spec, redTeam: RedTeamInvariant[]) {
+  const parts: string[] = [];
+  parts.push(`# THE GOD PROMPT\n`);
+  parts.push(`Built for: "${idea}"\n`);
+  parts.push(`## ARCHITECTURE OVERVIEW\n\n${spec.project_summary}\n`);
+
+  parts.push(`## INVARIANTS\n`);
+  for (const inv of spec.invariants) {
+    parts.push(`- **${inv.kind}** \`${inv.id}\`: ${inv.text}\n  _Why it matters:_ ${inv.why_it_matters}\n`);
+  }
+
+  parts.push(`## EXPENSIVE-TO-REVERSE DECISIONS\n`);
+  for (const d of spec.expensive_decisions) {
+    parts.push(`- **${d.decision}** → ${d.recommendation}\n  _Why hard to reverse:_ ${d.why_hard_to_reverse}\n`);
+  }
+
+  parts.push(`## EXPLICIT OMISSIONS\n`);
+  for (const o of spec.omissions) {
+    parts.push(`- ${o.not_handled} — _decided by:_ ${o.who_decides}\n`);
+  }
+
+  parts.push(`## ACCEPTANCE TESTS\n`);
+  for (const t of spec.acceptance_tests) {
+    parts.push(`- **${t.name}**${t.must_fail ? " _(must fail if violated)_" : ""}\n  Given ${t.given}, when ${t.when}, then ${t.then}.\n`);
+  }
+
+  parts.push(`## BUILD ORDER\n`);
+  spec.build_order.forEach((step, i) => parts.push(`${i + 1}. ${step}\n`));
+
+  if (redTeam.length) {
+    parts.push(`## Added by adversarial review\n`);
+    for (const inv of redTeam) {
+      parts.push(`- **${inv.kind}** \`${inv.id}\` _(severity: ${inv.severity})_: ${inv.text}\n  _Why it matters:_ ${inv.why_it_matters}\n`);
+    }
+  }
+
+  return parts.join("\n");
+}
 
 export async function POST(req: Request) {
   const apiKey = process.env.OPENAI_API_KEY;
@@ -26,45 +138,105 @@ export async function POST(req: Request) {
     return new Response("OPENAI_API_KEY is not set on the server.", { status: 500 });
   }
 
-  const { idea, techStack, answers } = (await req.json()) as {
+  const { idea, techStack, answers, invariants } = (await req.json()) as {
     idea: string;
     techStack: TechItem[];
     answers: Answer[];
+    invariants: Invariant[];
   };
 
   const client = new OpenAI({ apiKey });
-
-  const userPrompt = `
-App idea (user's own words): "${idea}"
-
-Structured answers given during intake:
-${answers.map((a) => `- Q: ${a.question}\n  A: ${a.choice}`).join("\n")}
-
-Resulting tech stack (derived from the answers above — treat this as the ONLY allowed technology list):
-${techStack.length ? techStack.map((t) => `- ${t.name} (${t.category})`).join("\n") : "- none triggered — this app needs no special infrastructure beyond a standard app shell"}
-
-Write the God Prompt now as Markdown with these sections: "# THE GOD PROMPT", "## ARCHITECTURE OVERVIEW" (2-3 sentences grounded in the idea and answers), "## TECH STACK" (only the list above, one line each explaining why that answer required it), "## DATA MODEL" (only if the answers imply persisted data shape beyond a generic app; otherwise state there's nothing beyond a standard user record), "## FOLDER STRUCTURE" (only include folders that map to a triggered tech item), "## IMPLEMENTATION STEPS" (numbered, specific to what was actually triggered).
-`.trim();
-
-  const stream = await client.chat.completions.create({
-    model: MODEL,
-    stream: true,
-    messages: [
-      { role: "system", content: SYSTEM_PROMPT },
-      { role: "user", content: userPrompt },
-    ],
-  });
-
   const encoder = new TextEncoder();
+
   const body = new ReadableStream<Uint8Array>({
     async start(controller) {
+      const send = (s: string) => controller.enqueue(encoder.encode(s));
+      const marker = (tag: string, payload?: unknown) => send(`${tag}${payload !== undefined ? " " + enc(payload) : ""}\n`);
+
       try {
-        for await (const chunk of stream) {
-          const delta = chunk.choices[0]?.delta?.content;
-          if (delta) controller.enqueue(encoder.encode(delta));
+        marker("@@VAULTER@@PHASE", { phase: "ANALYZING" });
+
+        const specCompletion = await client.chat.completions.parse({
+          model: MODEL,
+          messages: [
+            { role: "system", content: SPEC_SYSTEM_PROMPT },
+            {
+              role: "user",
+              content: `App idea: "${idea}"\n\nStructured answers:\n${answers
+                .map((a) => `- Q: ${a.question}\n  A: ${a.choice}`)
+                .join("\n")}\n\nTech stack (only allowed technologies):\n${
+                techStack.length ? techStack.map((t) => `- ${t.name} (${t.category})`).join("\n") : "- none triggered"
+              }\n\nInvariants already established by the intake (must all be returned, may add more):\n${invariants
+                .map((i) => `- ${i.id} [${i.kind}]: ${i.text}`)
+                .join("\n")}`,
+            },
+          ],
+          response_format: zodResponseFormat(SpecSchema, "vaulter_spec"),
+        });
+
+        const spec = specCompletion.choices[0].message.parsed;
+        if (!spec) throw new Error("Model returned no parsed spec.");
+
+        marker("@@VAULTER@@PHASE", { phase: "ASSEMBLING" });
+
+        if (!spec.acceptance_tests.some((t) => t.must_fail)) {
+          const worst = invariants.find((i) => i.kind === "NEVER") || invariants[0];
+          if (worst) {
+            spec.acceptance_tests.push({
+              name: `Violating ${worst.id} is caught`,
+              given: "the system is in a normal, otherwise-valid state",
+              when: `an attempt is made to violate ${worst.id} ("${worst.text}")`,
+              then: "the system rejects or blocks the attempt rather than silently allowing it",
+              must_fail: true,
+            });
+          }
+        }
+
+        marker("@@VAULTER@@PHASE", { phase: "REDTEAM" });
+
+        const redTeamCompletion = await client.chat.completions.parse({
+          model: MODEL,
+          messages: [
+            { role: "system", content: RED_TEAM_SYSTEM_PROMPT },
+            {
+              role: "user",
+              content: `App idea: "${idea}"\n\nExisting invariant ids: ${spec.invariants.map((i) => i.id).join(", ")}\n\nFull spec:\n${JSON.stringify(
+                spec,
+                null,
+                2
+              )}`,
+            },
+          ],
+          response_format: zodResponseFormat(RedTeamSchema, "vaulter_redteam"),
+        });
+
+        const redTeamResult = redTeamCompletion.choices[0].message.parsed;
+        const redTeamInvariants: RedTeamInvariant[] = (redTeamResult?.invariants || []).filter(
+          (inv) => !spec.invariants.some((s) => s.id === inv.id)
+        );
+
+        for (const inv of redTeamInvariants) {
+          marker("@@VAULTER@@REDTEAM", inv);
+        }
+
+        const allInvariants = [...spec.invariants, ...redTeamInvariants];
+        const agentsMd = buildAgentsMd(idea, allInvariants);
+        const testsFile = buildTestsFile(spec.acceptance_tests);
+        const markdown = buildMarkdown(idea, spec, redTeamInvariants);
+
+        marker("@@VAULTER@@FILE", { name: "AGENTS.md", content: agentsMd });
+        marker("@@VAULTER@@FILE", { name: "tests/invariants.spec.ts", content: testsFile });
+
+        marker("@@VAULTER@@PHASE", { phase: "STREAMING" });
+        marker("@@VAULTER@@CONTENT_START");
+
+        const CHUNK = 24;
+        for (let i = 0; i < markdown.length; i += CHUNK) {
+          send(markdown.slice(i, i + CHUNK));
+          await new Promise((r) => setTimeout(r, 8));
         }
       } catch (err) {
-        controller.enqueue(encoder.encode(`\n\n*(generation error: ${(err as Error).message})*`));
+        marker("@@VAULTER@@ERROR", { message: (err as Error).message || "Generation failed." });
       } finally {
         controller.close();
       }
