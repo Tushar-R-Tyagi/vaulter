@@ -11,11 +11,19 @@ const MAX_REQUESTS_PER_WINDOW = 3;
 type RateLimitEntry = { requests: number[]; active: number };
 const rateLimits = new Map<string, RateLimitEntry>();
 
-type Invariant = { id: string; kind: "ALWAYS" | "NEVER"; text: string };
+type Invariant = { id: string; kind: "ALWAYS" | "NEVER"; text: string; do?: string };
 
 const GenerateRequestSchema = z.object({
   idea: z.string().trim().min(10, "Describe the app idea in at least 10 characters.").max(2_000),
-  techStack: z.array(z.object({ name: z.string().min(1).max(100), category: z.string().min(1).max(50) })).max(5),
+  techStack: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(100),
+        category: z.string().min(1).max(50),
+        kind: z.enum(["technology", "capability"]),
+      })
+    )
+    .max(5),
   answers: z
     .array(z.object({ question: z.string().min(1).max(500), choice: z.string().min(1).max(200) }))
     .length(5, "Complete all five questions before generating."),
@@ -30,7 +38,17 @@ const InvariantSchema = z.object({
   id: z.string(),
   kind: z.enum(["ALWAYS", "NEVER"]),
   text: z.string(),
+  do: z.string().max(180),
   why_it_matters: z.string(),
+});
+
+const AcceptanceTestSchema = z.object({
+  invariant_id: z.string().optional(),
+  name: z.string(),
+  given: z.string(),
+  when: z.string(),
+  then: z.string(),
+  must_fail: z.boolean(),
 });
 
 const SpecSchema = z.object({
@@ -40,15 +58,7 @@ const SpecSchema = z.object({
     z.object({ decision: z.string(), recommendation: z.string(), why_hard_to_reverse: z.string() })
   ),
   omissions: z.array(z.object({ not_handled: z.string(), who_decides: z.string() })),
-  acceptance_tests: z.array(
-    z.object({
-      name: z.string(),
-      given: z.string(),
-      when: z.string(),
-      then: z.string(),
-      must_fail: z.boolean(),
-    })
-  ),
+  acceptance_tests: z.array(AcceptanceTestSchema),
   build_order: z.array(z.string()),
 });
 type Spec = z.infer<typeof SpecSchema>;
@@ -57,20 +67,27 @@ const RedTeamSchema = z.object({
   invariants: z.array(
     InvariantSchema.extend({ severity: z.enum(["low", "medium", "high", "critical"]) })
   ),
+  acceptance_tests: z.array(AcceptanceTestSchema.extend({ invariant_id: z.string() })),
 });
 type RedTeamInvariant = z.infer<typeof RedTeamSchema>["invariants"][number];
+type AcceptanceTest = z.infer<typeof AcceptanceTestSchema>;
 
-const SPEC_SYSTEM_PROMPT = `You are a senior software architect writing a build brief ("God Prompt") for an AI coding assistant, for a non-technical founder.
+const SPEC_SYSTEM_PROMPT = `You are a senior software architect writing a Build Contract for an AI coding assistant, for a non-technical founder.
 
 Hard rules:
-- Only recommend technologies that appear in the given tech stack list. Do not invent or add anything not present there.
-- You are given a list of invariants the founder's answers already established (ids like INV-PAY-1). You MUST return every one of them in your "invariants" output, each with a "why_it_matters" explanation grounded in the app idea. You may ADD invariants the answers imply but did not explicitly cover. You may NEVER drop or reword an id you were given.
+- Only recommend named technologies that appear in the given technologies list. Do not invent or add a named technology not present there.
+- Capabilities are not products. Describe them in lowercase prose, never as capitalized product names. For example: write "a per-account spend meter checked before each provider call", not "Per-Account Spend Meter". Name real technologies exactly, such as Stripe or PostgreSQL.
+- You are given a list of canonical invariants the founder's answers already established (ids like INV-PAY-1). You MUST return every one of them with the same id, kind, and text, plus a "why_it_matters" explanation and a short imperative "do" instruction. You may ADD only genuinely distinct invariants the answers imply. Never restate an existing rule under a new id.
 - Every recommendation must be a direct, traceable consequence of the specific answers given — no generic boilerplate padding.
 - Include at least one acceptance test with must_fail: true — an adversarial test that proves a violation is actually caught, not just that the happy path works.
 - Never list two mutually-exclusive technologies for the same concern.
 - expensive_decisions should cover the decisions that are hard to reverse once shipped (money movement, data ownership, tenant isolation, what strangers can do), not swappable tech choices.`;
 
-const RED_TEAM_SYSTEM_PROMPT = `You are a hostile security reviewer. Below is an architecture spec written for a non-technical founder who is about to hand it to an AI coding agent. Assume the author was rushed and optimistic. Identify the 1-3 invariants this spec is MISSING — failure modes it does not defend against. Focus on concurrency, authorization, resource exhaustion, and anything that costs money. Give each a severity. Do not repeat an invariant id that already exists in the spec you were given.`;
+const RED_TEAM_SYSTEM_PROMPT = `You are a hostile security reviewer. Below is a Build Contract written for a non-technical founder who is about to hand it to an AI coding agent. Assume the author was rushed and optimistic.
+
+Identify 1-3 genuinely distinct invariants the contract is missing — failure modes it does not defend against. Focus on concurrency, authorization, resource exhaustion, and anything that costs money. Do not repeat or rephrase an existing invariant. Each added invariant must include a short imperative "do" instruction and severity.
+
+For EVERY added invariant, return at least one linked acceptance test using its invariant_id. Each linked test must have must_fail: true and prove the unsafe attempt is rejected. If the invariant concerns concurrency, its test must state a concurrent request count.`;
 
 function enc(obj: unknown) {
   return JSON.stringify(obj);
@@ -82,16 +99,21 @@ function buildAgentsMd(idea: string, invariants: (Invariant & { severity?: strin
     "",
     `Generated by Vaulter for: "${idea}"`,
     "",
-    "These are hard constraints. Do not violate them, and do not remove this file's rules without the human's explicit approval.",
+    "Implement these hard constraints. Do not remove or weaken them without the human's explicit approval.",
     "",
   ];
   for (const inv of invariants) {
-    lines.push(`- **${inv.kind}** (${inv.id}${inv.severity ? `, severity: ${inv.severity}` : ""}): ${inv.text}`);
+    lines.push(`- ${inv.id}${inv.severity ? ` (${inv.severity})` : ""} — ${inv.kind}: ${inv.text}`);
+    lines.push(`  DO: ${inv.do || "Implement and verify this rule server-side."}`);
   }
-  return lines.join("\n") + "\n";
+  return `${lines.join("\n").replace(/\.{2,}/g, ".")}\n`;
 }
 
-function buildAcceptanceChecklist(tests: Spec["acceptance_tests"]) {
+function sentence(value: string) {
+  return `${value.trim().replace(/[.!?]+$/u, "")}.`;
+}
+
+function buildAcceptanceChecklist(tests: AcceptanceTest[]) {
   const lines = [
     "# Acceptance-test checklist",
     "",
@@ -101,13 +123,13 @@ function buildAcceptanceChecklist(tests: Spec["acceptance_tests"]) {
   for (const t of tests) {
     lines.push(`## ${t.name}`);
     lines.push("");
-    lines.push(`- Given: ${t.given}`);
-    lines.push(`- When: ${t.when}`);
-    lines.push(`- Then: ${t.then}`);
-    if (t.must_fail) lines.push("- Adversarial check: this must fail if the invariant is violated.");
+    lines.push(`- Given: ${sentence(t.given)}`);
+    lines.push(`- When: ${sentence(t.when)}`);
+    lines.push(`- Then: ${sentence(t.then)}`);
+    if (t.must_fail) lines.push("- ADVERSARIAL — the attempt must be rejected.");
     lines.push("");
   }
-  return lines.join("\n");
+  return lines.join("\n").replace(/\.{2,}/g, ".");
 }
 
 function getClientIp(req: Request) {
@@ -135,9 +157,63 @@ function releaseRateLimitSlot(ip: string) {
   if (entry) entry.active = Math.max(0, entry.active - 1);
 }
 
-function buildMarkdown(idea: string, spec: Spec, redTeam: RedTeamInvariant[]) {
+function normaliseRule(text: string) {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function canonicaliseInvariants(generated: z.infer<typeof InvariantSchema>[], canonical: Invariant[]) {
+  const canonicalById = new Map(canonical.map((invariant) => [invariant.id, invariant]));
+  const seenRules = new Set(canonical.map((invariant) => normaliseRule(invariant.text)));
+  const result: z.infer<typeof InvariantSchema>[] = [];
+
+  for (const invariant of generated) {
+    const source = canonicalById.get(invariant.id);
+    if (source) {
+      result.push({ ...invariant, kind: source.kind, text: source.text });
+      continue;
+    }
+
+    const signature = normaliseRule(invariant.text);
+    if (seenRules.has(signature)) continue;
+    seenRules.add(signature);
+    result.push(invariant);
+  }
+
+  for (const invariant of canonical) {
+    if (!result.some((candidate) => candidate.id === invariant.id)) {
+      throw new Error(`Model omitted canonical invariant ${invariant.id}.`);
+    }
+  }
+
+  return result;
+}
+
+function ensureRedTeamTestCoverage(invariants: RedTeamInvariant[], tests: AcceptanceTest[]) {
+  const covered = new Set(tests.map((test) => test.invariant_id));
+  for (const invariant of invariants) {
+    if (covered.has(invariant.id)) continue;
+    const concurrent = /concurr/i.test(invariant.text);
+    tests.push({
+      invariant_id: invariant.id,
+      name: `Attempt to violate ${invariant.id} is rejected`,
+      given: concurrent
+        ? "an account has budget for exactly one operation"
+        : "the system is in a normal, otherwise-valid state",
+      when: concurrent
+        ? "20 requests are sent concurrently to trigger the protected operation"
+        : `an attempt is made to violate ${invariant.id}`,
+      then: concurrent
+        ? "the system allows only the safe amount of work and rejects every excess request"
+        : "the system rejects the unsafe attempt without creating the protected side effect",
+      must_fail: true,
+    });
+  }
+  return tests;
+}
+
+function buildMarkdown(idea: string, spec: Spec, redTeam: RedTeamInvariant[], tests: AcceptanceTest[]) {
   const parts: string[] = [];
-  parts.push(`# THE GOD PROMPT\n`);
+  parts.push(`# THE BUILD CONTRACT\n`);
   parts.push(`Built for: "${idea}"\n`);
   parts.push(`## ARCHITECTURE OVERVIEW\n\n${spec.project_summary}\n`);
 
@@ -157,8 +233,8 @@ function buildMarkdown(idea: string, spec: Spec, redTeam: RedTeamInvariant[]) {
   }
 
   parts.push(`## ACCEPTANCE TESTS\n`);
-  for (const t of spec.acceptance_tests) {
-    parts.push(`- **${t.name}**${t.must_fail ? " _(must fail if violated)_" : ""}\n  Given ${t.given}, when ${t.when}, then ${t.then}.\n`);
+  for (const t of tests) {
+    parts.push(`- **${t.name}**${t.must_fail ? " _(ADVERSARIAL — attempt must be rejected)_" : ""}\n  Given ${sentence(t.given)}\n  When ${sentence(t.when)}\n  Then ${sentence(t.then)}\n`);
   }
 
   parts.push(`## BUILD ORDER\n`);
@@ -171,7 +247,7 @@ function buildMarkdown(idea: string, spec: Spec, redTeam: RedTeamInvariant[]) {
     }
   }
 
-  return parts.join("\n");
+  return parts.join("\n").replace(/\.{2,}/g, ".");
 }
 
 export async function POST(req: Request) {
@@ -231,8 +307,10 @@ export async function POST(req: Request) {
               role: "user",
               content: `App idea: "${idea}"\n\nStructured answers:\n${answers
                 .map((a) => `- Q: ${a.question}\n  A: ${a.choice}`)
-                .join("\n")}\n\nTech stack (only allowed technologies):\n${
-                techStack.length ? techStack.map((t) => `- ${t.name} (${t.category})`).join("\n") : "- none triggered"
+                .join("\n")}\n\nNamed technologies you may recommend:\n${
+                techStack.filter((item) => item.kind === "technology").map((item) => `- ${item.name}`).join("\n") || "- none"
+              }\n\nRequired capabilities to describe in lowercase prose:\n${
+                techStack.filter((item) => item.kind === "capability").map((item) => `- ${item.name}`).join("\n") || "- none"
               }\n\nInvariants already established by the intake (must all be returned, may add more):\n${invariants
                 .map((i) => `- ${i.id} [${i.kind}]: ${i.text}`)
                 .join("\n")}`,
@@ -243,6 +321,7 @@ export async function POST(req: Request) {
 
         const spec = specCompletion.choices[0].message.parsed;
         if (!spec) throw new Error("Model returned no parsed spec.");
+        spec.invariants = canonicaliseInvariants(spec.invariants, invariants);
 
         marker("@@VAULTER@@PHASE", { phase: "ASSEMBLING" });
 
@@ -278,8 +357,19 @@ export async function POST(req: Request) {
         });
 
         const redTeamResult = redTeamCompletion.choices[0].message.parsed;
-        const redTeamInvariants: RedTeamInvariant[] = (redTeamResult?.invariants || []).filter(
-          (inv) => !spec.invariants.some((s) => s.id === inv.id)
+        const existingIds = new Set(spec.invariants.map((invariant) => invariant.id));
+        const existingRules = new Set(spec.invariants.map((invariant) => normaliseRule(invariant.text)));
+        const redTeamInvariants: RedTeamInvariant[] = [];
+        for (const invariant of redTeamResult?.invariants || []) {
+          const signature = normaliseRule(invariant.text);
+          if (existingIds.has(invariant.id) || existingRules.has(signature)) continue;
+          existingIds.add(invariant.id);
+          existingRules.add(signature);
+          redTeamInvariants.push(invariant);
+        }
+        const redTeamTests = ensureRedTeamTestCoverage(
+          redTeamInvariants,
+          (redTeamResult?.acceptance_tests || []).filter((test) => redTeamInvariants.some((invariant) => invariant.id === test.invariant_id))
         );
 
         for (const inv of redTeamInvariants) {
@@ -287,9 +377,10 @@ export async function POST(req: Request) {
         }
 
         const allInvariants = [...spec.invariants, ...redTeamInvariants];
+        const allTests = [...spec.acceptance_tests, ...redTeamTests];
         const agentsMd = buildAgentsMd(idea, allInvariants);
-        const testsFile = buildAcceptanceChecklist(spec.acceptance_tests);
-        const markdown = buildMarkdown(idea, spec, redTeamInvariants);
+        const testsFile = buildAcceptanceChecklist(allTests);
+        const markdown = buildMarkdown(idea, spec, redTeamInvariants, allTests);
 
         marker("@@VAULTER@@FILE", { name: "AGENTS.md", content: agentsMd });
         marker("@@VAULTER@@FILE", { name: "tests/acceptance-tests.md", content: testsFile });

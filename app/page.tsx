@@ -28,6 +28,7 @@ type TechItem = {
   name: string;
   icon: React.ReactNode;
   category: "database" | "state" | "storage" | "infra";
+  kind: "technology" | "capability";
 };
 
 type FileNode = {
@@ -72,7 +73,7 @@ const QUESTIONS: Question[] = [
       {
         label: "Yes, people pay",
         toast: "Locking payment invariants: exactly-once entitlement...",
-        tech: { id: "stripe", name: "Stripe + Webhook Ledger", icon: <CreditCard className="w-4 h-4" />, category: "infra" },
+        tech: { id: "stripe", name: "Stripe", icon: <CreditCard className="w-4 h-4" />, category: "infra", kind: "technology" },
         files: { name: "app/api/webhooks/stripe/route.ts", type: "file" },
         invariants: [
           { id: "INV-PAY-1", kind: "NEVER", text: "A payment webhook delivered twice grants two entitlement periods." },
@@ -96,7 +97,7 @@ const QUESTIONS: Question[] = [
       {
         label: "Yes, shared data",
         toast: "Enforcing tenant isolation by construction (Postgres RLS)...",
-        tech: { id: "rls", name: "PostgreSQL + Row-Level Security", icon: <Database className="w-4 h-4" />, category: "database" },
+        tech: { id: "postgres", name: "PostgreSQL", icon: <Database className="w-4 h-4" />, category: "database", kind: "technology" },
         files: { name: "db/policies.sql", type: "file" },
         invariants: [
           { id: "INV-TEN-1", kind: "NEVER", text: "A request authenticated as account A returns any row owned by account B." },
@@ -107,7 +108,7 @@ const QUESTIONS: Question[] = [
       {
         label: "No, private only",
         toast: "Still isolating by owner. Private today, shared tomorrow.",
-        tech: { id: "rls", name: "PostgreSQL + Row-Level Security", icon: <Database className="w-4 h-4" />, category: "database" },
+        tech: { id: "postgres", name: "PostgreSQL", icon: <Database className="w-4 h-4" />, category: "database", kind: "technology" },
         files: { name: "db/policies.sql", type: "file" },
         invariants: [{ id: "INV-TEN-1", kind: "NEVER", text: "A request authenticated as account A returns any row owned by account B." }],
       },
@@ -120,7 +121,7 @@ const QUESTIONS: Question[] = [
       {
         label: "Yes, open to the public",
         toast: "Capping the blast radius of anonymous traffic...",
-        tech: { id: "rl", name: "Edge Rate Limiting", icon: <Globe className="w-4 h-4" />, category: "infra" },
+        tech: { id: "rate-limit", name: "rate-limit anonymous requests", icon: <Globe className="w-4 h-4" />, category: "infra", kind: "capability" },
         files: { name: "middleware.ts", type: "file" },
         invariants: [
           { id: "INV-ABUSE-1", kind: "ALWAYS", text: "Anonymous endpoints are rate-limited per IP, and request bodies have a hard size cap." },
@@ -143,7 +144,7 @@ const QUESTIONS: Question[] = [
       {
         label: "Yes, and I pay",
         toast: "Installing a hard spend cap enforced BEFORE the provider call...",
-        tech: { id: "meter", name: "Per-Account Spend Meter", icon: <Zap className="w-4 h-4" />, category: "infra" },
+        tech: { id: "spend-cap", name: "per-account AI spend cap", icon: <Zap className="w-4 h-4" />, category: "infra", kind: "capability" },
         files: { name: "lib/spend-guard.ts", type: "file" },
         invariants: [
           { id: "INV-LLM-1", kind: "NEVER", text: "A provider call is made before the caller's remaining budget has been checked." },
@@ -167,7 +168,7 @@ const QUESTIONS: Question[] = [
       {
         label: "Personal data, EU users",
         toast: "Adding retention, deletion path, and lawful-basis requirements...",
-        tech: { id: "pii", name: "PII Retention + Deletion Path", icon: <Cloud className="w-4 h-4" />, category: "storage" },
+        tech: { id: "data-lifecycle", name: "personal-data retention and deletion", icon: <Cloud className="w-4 h-4" />, category: "storage", kind: "capability" },
         files: { name: "docs/data-retention.md", type: "file" },
         invariants: [
           { id: "INV-PII-1", kind: "ALWAYS", text: "Every personal field has a stated retention period and a working deletion path." },
@@ -284,7 +285,7 @@ const INITIAL_STATE = () => ({
   invariants: [] as Invariant[],
   redTeamInvariants: [] as RedTeamInvariant[],
   toast: null as string | null,
-  godPrompt: "",
+  buildContract: "",
   phase: "idle" as Phase,
   genError: null as string | null,
   agentsMd: "",
@@ -301,7 +302,7 @@ export default function VaulterStudio() {
   const [invariants, setInvariants] = useState<Invariant[]>(init.invariants);
   const [redTeamInvariants, setRedTeamInvariants] = useState<RedTeamInvariant[]>(init.redTeamInvariants);
   const [toast, setToast] = useState<string | null>(init.toast);
-  const [godPrompt, setGodPrompt] = useState(init.godPrompt);
+  const [buildContract, setBuildContract] = useState(init.buildContract);
   const [phase, setPhase] = useState<Phase>(init.phase);
   const [genError, setGenError] = useState<string | null>(init.genError);
   const [agentsMd, setAgentsMd] = useState(init.agentsMd);
@@ -319,7 +320,7 @@ export default function VaulterStudio() {
     setInvariants(s.invariants);
     setRedTeamInvariants(s.redTeamInvariants);
     setToast(s.toast);
-    setGodPrompt(s.godPrompt);
+    setBuildContract(s.buildContract);
     setPhase(s.phase);
     setGenError(s.genError);
     setAgentsMd(s.agentsMd);
@@ -358,7 +359,7 @@ export default function VaulterStudio() {
   ) => {
     setPhase("analyzing");
     setGenError(null);
-    setGodPrompt("");
+    setBuildContract("");
     setRedTeamInvariants([]);
     setAgentsMd("");
     setTestsFile("");
@@ -369,7 +370,7 @@ export default function VaulterStudio() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           idea: userInput,
-          techStack: finalTechStack.map((t) => ({ name: t.name, category: t.category })),
+          techStack: finalTechStack.map((t) => ({ name: t.name, category: t.category, kind: t.kind })),
           answers: finalAnswers,
           invariants: finalInvariants,
         }),
@@ -416,7 +417,7 @@ export default function VaulterStudio() {
 
         if (inContent) {
           acc += text;
-          setGodPrompt(acc);
+          setBuildContract(acc);
           continue;
         }
 
@@ -433,7 +434,7 @@ export default function VaulterStudio() {
         }
         if (inContent && lineBuffer) {
           acc += lineBuffer;
-          setGodPrompt(acc);
+          setBuildContract(acc);
           lineBuffer = "";
         }
       }
@@ -546,7 +547,7 @@ export default function VaulterStudio() {
                       ? genError
                       : isGenerating
                       ? "Two model passes: one writes the spec, a second one red-teams it. Watch the right panel."
-                      : "Your God Prompt has been engineered. Copy it into any AI to start building."}
+                      : "Your Build Contract is ready. Copy it into any AI to start building."}
                   </p>
                 </div>
                 <div className="flex items-center justify-center gap-3 flex-wrap">
@@ -561,14 +562,14 @@ export default function VaulterStudio() {
                     <>
                       <button
                         onClick={() => {
-                          navigator.clipboard.writeText(godPrompt);
+                          navigator.clipboard.writeText(buildContract);
                           setToast("Copied to clipboard!");
                           setTimeout(() => setToast(null), 2000);
                         }}
-                        disabled={isGenerating || !godPrompt}
+                        disabled={isGenerating || !buildContract}
                         className="px-6 py-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold transition-colors flex items-center justify-center gap-2 disabled:opacity-40"
                       >
-                        <Copy className="w-4 h-4" /> Copy God Prompt
+                        <Copy className="w-4 h-4" /> Copy Build Contract
                       </button>
                       <button
                         onClick={() => downloadFile("AGENTS.md", agentsMd)}
@@ -651,7 +652,7 @@ export default function VaulterStudio() {
           )}
         </div>
 
-        {/* Tech Stack — compact strip, supporting evidence now */}
+        {/* Selected technologies and safeguards */}
         <div className="flex items-center gap-2 flex-wrap min-h-[28px]">
           <AnimatePresence>
             {techStack.map((tech) => (
@@ -699,7 +700,7 @@ export default function VaulterStudio() {
           <div className="flex-1 bg-black rounded-xl border border-zinc-800 overflow-hidden flex flex-col">
             <div className="p-2 border-b border-zinc-900 flex items-center gap-2 px-4 bg-zinc-900/30">
               <Terminal className="w-3 h-3 text-zinc-500" />
-              <span className="text-[10px] font-mono text-zinc-500">god-prompt.md</span>
+              <span className="text-[10px] font-mono text-zinc-500">build-contract.md</span>
             </div>
             <div className="p-6 overflow-y-auto font-mono text-sm scrollbar-hide">
               {step === 0 ? (
@@ -709,7 +710,7 @@ export default function VaulterStudio() {
                 </div>
               ) : (
                 <div className="prose prose-invert prose-sm max-w-none">
-                  <ReactMarkdown>{godPrompt || `${PHASE_LABEL[phase]}...`}</ReactMarkdown>
+                  <ReactMarkdown>{buildContract || `${PHASE_LABEL[phase]}...`}</ReactMarkdown>
                   {isGenerating && phase === "streaming" && <span className="inline-block w-2 h-4 bg-blue-500 animate-pulse ml-1" />}
                 </div>
               )}

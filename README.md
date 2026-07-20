@@ -1,6 +1,6 @@
 # Vaulter Studio
 
-Answer 5 plain-English questions about your app idea. Get back a real, grounded architecture brief ("God Prompt") written live by an LLM — not a static template — that you can paste into any AI coding tool to start building correctly from the first prompt.
+Answer 5 plain-English questions about your app idea. Get back a real, grounded Build Contract written live by an LLM — not a static template — that you can paste into any AI coding tool to start building correctly from the first prompt.
 
 ## Why
 
