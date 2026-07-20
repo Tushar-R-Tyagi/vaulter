@@ -376,13 +376,8 @@ export default function VaulterStudio() {
       });
 
       if (!res.ok || !res.body) {
-        let message = `Generation failed (${res.status}).`;
-        try {
-          const body = await res.text();
-          console.error("Generation error body:", body);
-        } catch {
-          /* ignore */
-        }
+        const body = await res.json().catch(() => null as { error?: string } | null);
+        const message = body?.error || `Generation failed (${res.status}).`;
         throw new Error(message);
       }
 
@@ -405,7 +400,7 @@ export default function VaulterStudio() {
         } else if (tag === "@@VAULTER@@FILE") {
           const { name, content } = JSON.parse(payload);
           if (name === "AGENTS.md") setAgentsMd(content);
-          if (name === "tests/invariants.spec.ts") setTestsFile(content);
+          if (name === "tests/acceptance-tests.md") setTestsFile(content);
         } else if (tag === "@@VAULTER@@CONTENT_START") {
           inContent = true;
         } else if (tag === "@@VAULTER@@ERROR") {
@@ -414,8 +409,7 @@ export default function VaulterStudio() {
         }
       };
 
-      // eslint-disable-next-line no-constant-condition
-      while (true) {
+      for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         const text = decoder.decode(value, { stream: true });
@@ -428,8 +422,9 @@ export default function VaulterStudio() {
 
         lineBuffer += text;
         let nlIdx: number;
-        // eslint-disable-next-line no-cond-assign
-        while (!inContent && (nlIdx = lineBuffer.indexOf("\n")) !== -1) {
+        while (!inContent) {
+          nlIdx = lineBuffer.indexOf("\n");
+          if (nlIdx === -1) break;
           const line = lineBuffer.slice(0, nlIdx);
           lineBuffer = lineBuffer.slice(nlIdx + 1);
           if (line.startsWith("@@VAULTER@@")) {
@@ -583,11 +578,11 @@ export default function VaulterStudio() {
                         <Download className="w-4 h-4" /> AGENTS.md
                       </button>
                       <button
-                        onClick={() => downloadFile("invariants.spec.ts", testsFile)}
+                        onClick={() => downloadFile("acceptance-tests.md", testsFile)}
                         disabled={isGenerating || !testsFile}
                         className="px-4 py-4 bg-zinc-900 dark:bg-white text-white dark:text-black rounded-xl font-bold transition-colors flex items-center justify-center gap-2 disabled:opacity-40 text-sm"
                       >
-                        <Download className="w-4 h-4" /> Tests
+                        <Download className="w-4 h-4" /> Test Checklist
                       </button>
                     </>
                   )}
@@ -693,7 +688,7 @@ export default function VaulterStudio() {
                 {testsFile && (
                   <div className="flex items-center gap-2 text-xs font-mono text-emerald-400">
                     <Code2 className="w-3 h-3" />
-                    <span>tests/invariants.spec.ts</span>
+                    <span>tests/acceptance-tests.md</span>
                   </div>
                 )}
               </div>
