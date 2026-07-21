@@ -43,13 +43,14 @@ const InvariantSchema = z.object({
 });
 
 const AcceptanceTestSchema = z.object({
-  invariant_id: z.string().optional(),
   name: z.string(),
   given: z.string(),
   when: z.string(),
   then: z.string(),
   must_fail: z.boolean(),
 });
+
+const RedTeamAcceptanceTestSchema = AcceptanceTestSchema.extend({ invariant_id: z.string() });
 
 const SpecSchema = z.object({
   project_summary: z.string(),
@@ -67,10 +68,10 @@ const RedTeamSchema = z.object({
   invariants: z.array(
     InvariantSchema.extend({ severity: z.enum(["low", "medium", "high", "critical"]) })
   ),
-  acceptance_tests: z.array(AcceptanceTestSchema.extend({ invariant_id: z.string() })),
+  acceptance_tests: z.array(RedTeamAcceptanceTestSchema),
 });
 type RedTeamInvariant = z.infer<typeof RedTeamSchema>["invariants"][number];
-type AcceptanceTest = z.infer<typeof AcceptanceTestSchema>;
+type AcceptanceTest = z.infer<typeof AcceptanceTestSchema> & { invariant_id?: string };
 
 const SPEC_SYSTEM_PROMPT = `You are a senior software architect writing a Build Contract for an AI coding assistant, for a non-technical founder.
 
@@ -78,14 +79,14 @@ Hard rules:
 - Only recommend named technologies that appear in the given technologies list. Do not invent or add a named technology not present there.
 - Capabilities are not products. Describe them in lowercase prose, never as capitalized product names. For example: write "a per-account spend meter checked before each provider call", not "Per-Account Spend Meter". Name real technologies exactly, such as Stripe or PostgreSQL.
 - You are given a list of canonical invariants the founder's answers already established (ids like INV-PAY-1). You MUST return every one of them with the same id, kind, and text, plus a "why_it_matters" explanation and a short imperative "do" instruction. You may ADD only genuinely distinct invariants the answers imply. Never restate an existing rule under a new id.
-- Every recommendation must be a direct, traceable consequence of the specific answers given — no generic boilerplate padding.
-- Include at least one acceptance test with must_fail: true — an adversarial test that proves a violation is actually caught, not just that the happy path works.
+- Every recommendation must be a direct, traceable consequence of the specific answers given. Do not add generic boilerplate.
+- Include at least one acceptance test with must_fail: true. It must prove that a violation is caught, not just that the happy path works.
 - Never list two mutually-exclusive technologies for the same concern.
 - expensive_decisions should cover the decisions that are hard to reverse once shipped (money movement, data ownership, tenant isolation, what strangers can do), not swappable tech choices.`;
 
 const RED_TEAM_SYSTEM_PROMPT = `You are a hostile security reviewer. Below is a Build Contract written for a non-technical founder who is about to hand it to an AI coding agent. Assume the author was rushed and optimistic.
 
-Identify 1-3 genuinely distinct invariants the contract is missing — failure modes it does not defend against. Focus on concurrency, authorization, resource exhaustion, and anything that costs money. Do not repeat or rephrase an existing invariant. Each added invariant must include a short imperative "do" instruction and severity.
+Identify 1-3 genuinely distinct invariants the contract is missing. Focus on failure modes involving concurrency, authorization, resource exhaustion, and anything that costs money. Do not repeat or rephrase an existing invariant. Each added invariant must include a short imperative "do" instruction and severity.
 
 For EVERY added invariant, return at least one linked acceptance test using its invariant_id. Each linked test must have must_fail: true and prove the unsafe attempt is rejected. If the invariant concerns concurrency, its test must state a concurrent request count.`;
 
@@ -103,7 +104,7 @@ function buildAgentsMd(idea: string, invariants: (Invariant & { severity?: strin
     "",
   ];
   for (const inv of invariants) {
-    lines.push(`- ${inv.id}${inv.severity ? ` (${inv.severity})` : ""} — ${inv.kind}: ${inv.text}`);
+    lines.push(`- ${inv.id}${inv.severity ? ` (${inv.severity})` : ""}: ${inv.kind}. ${inv.text}`);
     lines.push(`  DO: ${inv.do || "Implement and verify this rule server-side."}`);
   }
   return `${lines.join("\n").replace(/\.{2,}/g, ".")}\n`;
@@ -126,7 +127,7 @@ function buildAcceptanceChecklist(tests: AcceptanceTest[]) {
     lines.push(`- Given: ${sentence(t.given)}`);
     lines.push(`- When: ${sentence(t.when)}`);
     lines.push(`- Then: ${sentence(t.then)}`);
-    if (t.must_fail) lines.push("- ADVERSARIAL — the attempt must be rejected.");
+    if (t.must_fail) lines.push("- ADVERSARIAL: the attempt must be rejected.");
     lines.push("");
   }
   return lines.join("\n").replace(/\.{2,}/g, ".");
@@ -229,12 +230,12 @@ function buildMarkdown(idea: string, spec: Spec, redTeam: RedTeamInvariant[], te
 
   parts.push(`## EXPLICIT OMISSIONS\n`);
   for (const o of spec.omissions) {
-    parts.push(`- ${o.not_handled} — _decided by:_ ${o.who_decides}\n`);
+    parts.push(`- ${o.not_handled}. _Decided by:_ ${o.who_decides}\n`);
   }
 
   parts.push(`## ACCEPTANCE TESTS\n`);
   for (const t of tests) {
-    parts.push(`- **${t.name}**${t.must_fail ? " _(ADVERSARIAL — attempt must be rejected)_" : ""}\n  Given ${sentence(t.given)}\n  When ${sentence(t.when)}\n  Then ${sentence(t.then)}\n`);
+    parts.push(`- **${t.name}**${t.must_fail ? " _(ADVERSARIAL: attempt must be rejected)_" : ""}\n  Given ${sentence(t.given)}\n  When ${sentence(t.when)}\n  Then ${sentence(t.then)}\n`);
   }
 
   parts.push(`## BUILD ORDER\n`);

@@ -68,7 +68,7 @@ const INITIAL_FILE_TREE: FileNode[] = [
 const QUESTIONS: Question[] = [
   {
     id: 1,
-    question: "Does money move through this — do people pay you, or do you pay anyone out?",
+    question: "Does money move through this? Do people pay you, or do you pay anyone out?",
     options: [
       {
         label: "Yes, people pay",
@@ -101,7 +101,7 @@ const QUESTIONS: Question[] = [
         files: { name: "db/policies.sql", type: "file" },
         invariants: [
           { id: "INV-TEN-1", kind: "NEVER", text: "A request authenticated as account A returns any row owned by account B." },
-          { id: "INV-TEN-2", kind: "ALWAYS", text: "Requesting another account's record returns 404, not 403 — existence is not leaked." },
+          { id: "INV-TEN-2", kind: "ALWAYS", text: "Requesting another account's record returns 404, not 403. Existence is not leaked." },
           { id: "INV-TEN-3", kind: "ALWAYS", text: "Every row that belongs to someone hangs off an owner ID, from the first migration." },
         ],
       },
@@ -116,7 +116,7 @@ const QUESTIONS: Question[] = [
   },
   {
     id: 3,
-    question: "What can a total stranger with no account do — sign up, upload, send you something?",
+    question: "What can a total stranger with no account do? Can they sign up, upload, or send you something?",
     options: [
       {
         label: "Yes, open to the public",
@@ -139,7 +139,7 @@ const QUESTIONS: Question[] = [
   },
   {
     id: 4,
-    question: "Does it call an AI model — and if so, who pays for those calls, you or the user?",
+    question: "Does it call an AI model? If so, who pays for those calls: you or the user?",
     options: [
       {
         label: "Yes, and I pay",
@@ -163,7 +163,7 @@ const QUESTIONS: Question[] = [
   },
   {
     id: 5,
-    question: "What would you hate to see screenshotted on X — and roughly where do your users live?",
+    question: "What would you hate to see screenshotted on X? Where do your users roughly live?",
     options: [
       {
         label: "Personal data, EU users",
@@ -629,7 +629,7 @@ export default function VaulterStudio() {
           </div>
         </div>
 
-        {/* Invariants — the hero */}
+        {/* Invariants */}
         <div className="flex flex-col gap-2 max-h-[38%] overflow-y-auto scrollbar-hide">
           <div className="flex items-center gap-2 mb-1">
             <ShieldAlert className="w-3.5 h-3.5 text-zinc-500" />
