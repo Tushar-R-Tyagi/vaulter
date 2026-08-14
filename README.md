@@ -1,4 +1,4 @@
-# Vaulter Studio
+# Vaulter
 
 For a complete explanation of the product, current MVP, and generation pipeline, read [the Vaulter master document](VAULTER_MASTER_DOCUMENT.md).
 
